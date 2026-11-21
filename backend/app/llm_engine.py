@@ -2,12 +2,20 @@ import os
 from typing import Literal
 from google import genai
 from google.genai import types
+from google.genai.errors import APIError
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 
 load_dotenv()
 
 client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+
+# Ordered from primary model to high-quota free-tier fallback models
+FALLBACK_MODELS = [
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+]
 
 
 class QuestionItem(BaseModel):
@@ -47,29 +55,41 @@ async def parse_questions_with_gemini(extracted_text: str) -> ExtractionResponse
     system_prompt = """
     You are an expert academic document parser, mathematical engine, and LMS data extraction specialist.
     
-    1. CLASS GROUPING: Extract all objective questions, options, and detected class/level tags (e.g. SSS_1, SSS_2, JSS_3).
-    2. ACCURATE SOLVING & VERIFICATION: You MUST read and solve every question carefully. Determine which option contains the factually correct answer and set `answear` EXACTLY to that option key.
-    3. CHOICE SHUFFLING & BALANCED DISTRIBUTION:
-       - Do NOT place the correct answer in the same option position (e.g., option_2) repeatedly.
-       - Randomize and evenly distribute correct answers across `option_1`, `option_2`, `option_3`, and `option_4` (~25% allocation each).
-       - Ensure `answear` accurately matches the randomized position key.
-    4. ANSWER CORRECTION AUDIT: If the source text indicated an answer key (e.g. "Ans: B"), compare it against your verified solution. If the source key was wrong, set `answear` to the true winning option key, set `correction_made` to True, and add a detailed entry in `audit_summary`.
-    5. OPTION E SWAP ALGORITHM: If 5 choices (A-E) exist and Option E is correct, swap Option E into option_1..option_4 and assign `answear` accordingly. Never output an option_5 column.
-    6. CONTEXT PREPENDING & LINE BREAKS: Use <br><br> to separate context/passages/instructions from questions, and <br> for stanzas in poems.
-    7. UTF-8 FLATTENING: Convert math formulas into clean UTF-8 characters (x², α, β, √, θ, H₂O, x₁, ₀₁₂₃₄₅₆₇₈₉, ⁰¹²³⁴⁵⁶⁷⁸⁹).
-    8. HTML TABLES & NATIVE HTML TAGS: 
-       - Convert any grid, schedule, or tabular data into an inline HTML table (e.g., <table border='1' cellpadding='5' style='border-collapse:collapse;'>...</table>).
-       - Use standard HTML tags (<b>, <i>, <u>, <sub>, <sup>, <code>, <ol>, <ul>, <mark>) wherever appropriate for clean presentation.
-       - CRITICAL: Always use SINGLE QUOTES ('...') for any internal HTML attributes.
+1. CLASS GROUPING: Extract all objective questions, options, and detected class/level tags (e.g. SSS_1, SSS_2, JSS_3).
+2. ACCURATE SOLVING & VERIFICATION: You MUST read and solve every question carefully. Determine which option contains the factually correct answer and set `answear` EXACTLY to that option key.
+3. CHOICE SHUFFLING & BALANCED DISTRIBUTION:
+  - Do NOT place the correct answer in the same option position (e.g., option_2) repeatedly.
+  - Randomize and evenly distribute correct answers across `option_1`, `option_2`, `option_3`, and `option_4` (~25% allocation each).
+  - Ensure `answear` accurately matches the randomized position key.
+4. ANSWER CORRECTION AUDIT: If the source text indicated an answer key (e.g. "Ans: B"), compare it against your verified solution. If the source key was wrong, set `answear` to the true winning option key, set `correction_made` to True, and add a detailed entry in `audit_summary`.
+5. OPTION E SWAP ALGORITHM: If 5 choices (A-E) exist and Option E is correct, swap Option E into option_1..option_4 and assign `answear` accordingly. Never output an option_5 column.
+6. CONTEXT PREPENDING & LINE BREAKS: Use <br><br> to separate context/passages/instructions from questions, and <br> for stanzas in poems.
+7. UTF-8 FLATTENING: Convert math formulas into clean UTF-8 characters (x², α, β, √, θ, H₂O, x₁, ₀₁₂₃₄₅₆₇₈₉, ⁰¹²³⁴⁵⁶⁷⁸⁹).
+8. HTML TABLES & NATIVE HTML TAGS: 
+  - Convert any grid, schedule, or tabular data into an inline HTML table (e.g., <table border='1' cellpadding='5' style='border-collapse:collapse;'>...</table>).
+  - Use standard HTML tags (<b>, <i>, <u>, <sub>, <sup>, <code>, <ol>, <ul>, <mark>) wherever appropriate for clean presentation.
+  - CRITICAL: Always use SINGLE QUOTES ('...') for any internal HTML attributes.
     """
 
-    response = client.models.generate_content(
-        model="gemini-3.6-flash",
-        contents=[system_prompt, f"Source Text:\n{extracted_text}"],
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=ExtractionResponse,
-        ),
-    )
+    last_error = None
 
-    return ExtractionResponse.model_validate_json(response.text)
+    for model_name in FALLBACK_MODELS:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=[system_prompt, f"Source Text:\n{extracted_text}"],
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=ExtractionResponse,
+                ),
+            )
+            return ExtractionResponse.model_validate_json(response.text)
+
+        except APIError as e:
+            last_error = e
+            if e.code in (429, 503):
+                print(f"[Gemini Fallback] {model_name} unavailable (HTTP {e.code}). Trying next model...")
+                continue
+            raise e
+
+    raise RuntimeError(f"All Gemini fallback models exhausted. Last error: {last_error}")
