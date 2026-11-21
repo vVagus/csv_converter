@@ -212,8 +212,11 @@ async def convert_questions(
             status_code=400, detail="Could not extract any text from input source."
         )
 
-    parsed = await parse_questions_with_gemini(extracted_text)
-
+    try:
+        parsed = await parse_questions_with_gemini(extracted_text)
+    except RuntimeError as e:
+        raise HTTPException(status_code=429, detail=str(e))
+        
     session_id = str(uuid.uuid4())
     session_folder = os.path.join(STORAGE_DIR, session_id)
     os.makedirs(session_folder, exist_ok=True)
