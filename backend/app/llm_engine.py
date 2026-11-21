@@ -14,7 +14,6 @@ client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 FALLBACK_MODELS = [
     "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
-    "gemini-2.5-flash",
 ]
 
 
