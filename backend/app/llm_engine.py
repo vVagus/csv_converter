@@ -119,13 +119,15 @@ async def parse_questions_with_gemini(extracted_text: str) -> ExtractionResponse
         for groq_model in GROQ_FALLBACK_MODELS:
             try:
                 print(f"[Groq Fallback] Trying {groq_model}...")
+                effort = "medium" if "120b" in groq_model else "low"
                 completion = groq_client.chat.completions.create(
                     model=groq_model,
                     messages=[
                         {"role": "system", "content": groq_system_prompt},
                         {"role": "user", "content": f"Source Text:\n{extracted_text}"},
                     ],
-                    max_completion_tokens=16384,
+                    max_completion_tokens=32768,
+                    reasoning_effort=effort,
                     temperature=0.2,
                 )
                 raw_text = completion.choices[0].message.content or ""
