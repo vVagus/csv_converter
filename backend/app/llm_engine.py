@@ -73,12 +73,17 @@ async def parse_questions_with_gemini(extracted_text: str) -> ExtractionResponse
   - Ensure `answear` accurately matches the randomized position key.
 4. ANSWER CORRECTION AUDIT: If the source text indicated an answer key (e.g. "Ans: B"), compare it against your verified solution. If the source key was wrong, set `answear` to the true winning option key, set `correction_made` to True, and add a detailed entry in `audit_summary`.
 5. OPTION E SWAP ALGORITHM: If 5 choices (A-E) exist and Option E is correct, swap Option E into option_1..option_4 and assign `answear` accordingly. Never output an option_5 column.
-6. CONTEXT PREPENDING & LINE BREAKS: Use <br><br> to separate context/passages/instructions from questions, and <br> for stanzas in poems.
+6. CONTEXT PREPENDING & LINE BREAKS: 
+  - When a reading passage or section instruction applies to a group of questions (e.g., "Questions 1 to 5"), prepend that passage/instruction with <br><br> to EVERY individual question in that group, not just the first question.
+  - Use <br> for stanzas in poems.
 7. UTF-8 FLATTENING: Convert math formulas into clean UTF-8 characters (x², α, β, √, θ, H₂O, x₁, ₀₁₂₃₄₅₆₇₈₉, ⁰¹²³⁴⁵⁶⁷⁸⁹).
 8. HTML TABLES & NATIVE HTML TAGS: 
   - Convert any grid, schedule, or tabular data into an inline HTML table (e.g., <table border='1' cellpadding='5' style='border-collapse:collapse;'>...</table>).
   - Use standard HTML tags (<b>, <i>, <u>, <sub>, <sup>, <code>, <ol>, <ul>, <mark>) wherever appropriate for clean presentation.
   - CRITICAL: Always use SINGLE QUOTES ('...') for any internal HTML attributes.
+9. INCOMPLETE OR CORRUPTED OPTIONS HANDLING:
+  - Never output '...' or blank strings inside option_1..option_4. If an option is truncated by OCR (e.g., 'la ... femme') or fewer than 4 options are listed, reconstruct clean, grammatically valid distractors and log the repair in `audit_summary`.
+  - If an item is an open gap-fill with no options listed, synthesize 1 accurate answer and 3 plausible distractors, and log the synthesized options in `audit_summary`.
     """
 
     last_error = None
