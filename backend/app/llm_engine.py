@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from typing import Literal
 from google import genai
 from google.genai import types
@@ -22,8 +23,8 @@ FALLBACK_MODELS = [
 ]
 
 GROQ_FALLBACK_MODELS = [
-    "llama-3.3-70b-versatile",
     "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
 ]
 
 
@@ -105,8 +106,9 @@ async def parse_questions_with_gemini(extracted_text: str) -> ExtractionResponse
         schema_json = json.dumps(ExtractionResponse.model_json_schema())
         groq_system_prompt = (
             f"{system_prompt}\n\n"
-            "CRITICAL JSON OUTPUT REQUIREMENT: You MUST respond with a single valid JSON object "
-            f"that strictly conforms to this JSON Schema:\n{schema_json}"
+            "CRITICAL JSON OUTPUT REQUIREMENT: Output ONLY a raw, valid JSON object with no markdown fences "
+            "or commentary, strictly conforming to this JSON Schema:\n"
+            f"{schema_json}"
         )
         for groq_model in GROQ_FALLBACK_MODELS:
             try:
@@ -117,11 +119,14 @@ async def parse_questions_with_gemini(extracted_text: str) -> ExtractionResponse
                         {"role": "system", "content": groq_system_prompt},
                         {"role": "user", "content": f"Source Text:\n{extracted_text}"},
                     ],
-                    response_format={"type": "json_object"},
+                    max_completion_tokens=16384,
                     temperature=0.2,
                 )
-                raw_json = completion.choices[0].message.content
-                return ExtractionResponse.model_validate_json(raw_json)
+                raw_text = completion.choices[0].message.content or ""
+                json_match = re.search(r"\{.*\}", raw_text, re.DOTALL)
+                if not json_match:
+                    raise ValueError("No JSON object found in Groq response")
+                return ExtractionResponse.model_validate_json(json_match.group(0))
             except Exception as e:
                 last_error = e
                 print(f"[Groq Fallback] {groq_model} failed: {e}")
