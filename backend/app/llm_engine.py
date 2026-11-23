@@ -1,8 +1,10 @@
+import json
 import os
 from typing import Literal
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
+from groq import Groq
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 
@@ -10,10 +12,18 @@ load_dotenv()
 
 client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 
+groq_api_key = os.getenv("GROQ_API_KEY")
+groq_client = Groq(api_key=groq_api_key) if groq_api_key else None
+
 # Ordered from primary model to high-quota free-tier fallback models
 FALLBACK_MODELS = [
     "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
+]
+
+GROQ_FALLBACK_MODELS = [
+    "llama-3.3-70b-versatile",
+    "openai/gpt-oss-120b",
 ]
 
 
@@ -91,4 +101,30 @@ async def parse_questions_with_gemini(extracted_text: str) -> ExtractionResponse
                 continue
             raise e
 
-    raise RuntimeError(f"All Gemini fallback models exhausted. Last error: {last_error}")
+    if groq_client:
+        schema_json = json.dumps(ExtractionResponse.model_json_schema())
+        groq_system_prompt = (
+            f"{system_prompt}\n\n"
+            "CRITICAL JSON OUTPUT REQUIREMENT: You MUST respond with a single valid JSON object "
+            f"that strictly conforms to this JSON Schema:\n{schema_json}"
+        )
+        for groq_model in GROQ_FALLBACK_MODELS:
+            try:
+                print(f"[Groq Fallback] Trying {groq_model}...")
+                completion = groq_client.chat.completions.create(
+                    model=groq_model,
+                    messages=[
+                        {"role": "system", "content": groq_system_prompt},
+                        {"role": "user", "content": f"Source Text:\n{extracted_text}"},
+                    ],
+                    response_format={"type": "json_object"},
+                    temperature=0.2,
+                )
+                raw_json = completion.choices[0].message.content
+                return ExtractionResponse.model_validate_json(raw_json)
+            except Exception as e:
+                last_error = e
+                print(f"[Groq Fallback] {groq_model} failed: {e}")
+                continue
+
+    raise RuntimeError(f"All Gemini and Groq fallback models exhausted. Last error: {last_error}")
