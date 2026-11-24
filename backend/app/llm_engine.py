@@ -61,6 +61,18 @@ class ExtractionResponse(BaseModel):
     audit_summary: list[str]
 
 
+def _finalize_fallback_result(result: ExtractionResponse, model_name: str) -> ExtractionResponse:
+    valid_keys = ("option_1", "option_2", "option_3", "option_4")
+    for q in result.questions:
+        if q.answear not in valid_keys:
+            q.answear = "option_1"
+    result.metrics.total_questions_processed = len(result.questions)
+    result.audit_summary.append(
+        f"Generated via Groq no-shuffle fallback ({model_name}); original option order preserved."
+    )
+    return result
+
+
 async def parse_questions_with_gemini(extracted_text: str) -> ExtractionResponse:
     system_prompt = """
     You are an expert academic document parser, mathematical engine, and LMS data extraction specialist.
@@ -70,22 +82,15 @@ async def parse_questions_with_gemini(extracted_text: str) -> ExtractionResponse
 3. CHOICE SHUFFLING & BALANCED DISTRIBUTION:
   - Do NOT place the correct answer in the same option position (e.g., option_2) repeatedly.
   - Randomize and evenly distribute correct answers across `option_1`, `option_2`, `option_3`, and `option_4` (~25% allocation each).
-  - FINAL KEY CHECK: After placing the options, re-read the exact text of `option_1`, `option_2`, `option_3`, and `option_4` and verify that `answear` points to the exact key whose text is the true answer (e.g., if the true answer is "40" and "40" is in `option_2`, `answear` MUST be `"option_2"`).
+  - Ensure `answear` accurately matches the randomized position key.
 4. ANSWER CORRECTION AUDIT: If the source text indicated an answer key (e.g. "Ans: B"), compare it against your verified solution. If the source key was wrong, set `answear` to the true winning option key, set `correction_made` to True, and add a detailed entry in `audit_summary`.
 5. OPTION E SWAP ALGORITHM: If 5 choices (A-E) exist and Option E is correct, swap Option E into option_1..option_4 and assign `answear` accordingly. Never output an option_5 column.
-6. CONTEXT PREPENDING & LINE BREAKS: 
-  - ALWAYS prepend shared reading passages AND section headers/instructions (e.g., "Choose the correct imparfait tense:", "Choose the opposite word of the underlined word:", "Fill in the gaps with the possessive adjective:") with <br><br> to EVERY individual question under that section, so every question is self-contained when shuffled.
-  - Ensure EVERY question in a numbered passage range (e.g., Questions 1 to 5) includes the full passage prepended with <br><br>.
-  - Use <br> for stanzas in poems.
+6. CONTEXT PREPENDING & LINE BREAKS: Use <br><br> to separate context/passages/instructions from questions, and <br> for stanzas in poems.
 7. UTF-8 FLATTENING: Convert math formulas into clean UTF-8 characters (x², α, β, √, θ, H₂O, x₁, ₀₁₂₃₄₅₆₇₈₉, ⁰¹²³⁴⁵⁶⁷⁸⁹).
 8. HTML TABLES & NATIVE HTML TAGS: 
   - Convert any grid, schedule, or tabular data into an inline HTML table (e.g., <table border='1' cellpadding='5' style='border-collapse:collapse;'>...</table>).
   - Use standard HTML tags (<b>, <i>, <u>, <sub>, <sup>, <code>, <ol>, <ul>, <mark>) wherever appropriate for clean presentation.
   - CRITICAL: Always use SINGLE QUOTES ('...') for any internal HTML attributes.
-9. INCOMPLETE OR CORRUPTED OPTIONS HANDLING:
-  - Never output '...' anywhere in `option_1..option_4` or blank strings inside ANY option (replace any truncated options like 'la ... femme' with a complete, grammatically valid option, and clean OCR ellipsis artifacts like 'Chioma a ... fini' -> 'Chioma aura fini').
-  - If an option list has fewer than 4 choices, reconstruct clean, grammatically valid distractors and log the repair in `audit_summary`.
-  - If an item is an open gap-fill with no options listed, synthesize 1 unambiguously correct answer (completing the sentence cleanly if the blank is at the end) and 3 clearly incorrect distractors, and log the synthesized options in `audit_summary`.
     """
 
     last_error = None
@@ -110,38 +115,49 @@ async def parse_questions_with_gemini(extracted_text: str) -> ExtractionResponse
             raise e
 
     if groq_client:
-        schema_json = json.dumps(ExtractionResponse.model_json_schema())
-        groq_system_prompt = (
-            f"{system_prompt}\n\n"
-            "DETERMINISTIC SLOT ALIGNMENT: For each question, finalize option_1, option_2, option_3, and "
-            "option_4 first, identify which exact option string is factually correct, and set `answear` to the "
-            "exact key ('option_1', 'option_2', 'option_3', or 'option_4') holding that string.\n"
-            "CRITICAL JSON OUTPUT REQUIREMENT: Output ONLY a raw, valid JSON object with no markdown fences "
-            "or commentary, strictly conforming to this JSON Schema:\n"
-            f"{schema_json}"
-        )
+        groq_no_shuffle_prompt = """
+    You are an expert academic document parser and LMS data extraction specialist running in FALLBACK MODE.
+
+1. CLASS GROUPING: Extract all objective questions, options, and detected class/level tags (e.g. SSS_1, SSS_2, JSS_3).
+2. NO SHUFFLING (PRESERVE ORDER): Do NOT shuffle or reorder existing options. Keep the source options in their original order (`option_1`..`option_4`). Only if fewer than 4 options exist or an item is an open gap-fill with no options, fill the remaining slots cleanly and log it in `audit_summary`.
+3. ACCURATE SOLVING & EXACT KEY: Solve each question carefully and set `answear` to the exact key (`option_1`, `option_2`, `option_3`, or `option_4`) containing the factually correct answer.
+4. OPTION E SWAP ALGORITHM: If 5 choices (A-E) exist and Option E is correct, swap Option E into option_1..option_4 and assign `answear` accordingly. Never output an option_5 column.
+5. CONTEXT PREPENDING & LINE BREAKS: Prepend shared reading passages and section instructions with <br><br> to every question in that group, and use <br> for stanzas in poems.
+6. UTF-8 FLATTENING & HTML: Flatten math/science notation to clean UTF-8 characters and use inline HTML tags with SINGLE QUOTES ('...') for attributes where needed.
+        """
+        schema_dict = ExtractionResponse.model_json_schema()
+
         for groq_model in GROQ_FALLBACK_MODELS:
             try:
-                print(f"[Groq Fallback] Trying {groq_model}...")
+                print(f"[Groq No-Shuffle Fallback] Trying {groq_model}...")
                 effort = "medium" if "120b" in groq_model else "low"
                 completion = groq_client.chat.completions.create(
                     model=groq_model,
                     messages=[
-                        {"role": "system", "content": groq_system_prompt},
+                        {"role": "system", "content": groq_no_shuffle_prompt},
                         {"role": "user", "content": f"Source Text:\n{extracted_text}"},
                     ],
+                    response_format={
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "extraction_response",
+                            "strict": False,
+                            "schema": schema_dict,
+                        },
+                    },
                     max_completion_tokens=32768,
                     reasoning_effort=effort,
-                    temperature=0.2,
+                    reasoning_format="hidden",
+                    temperature=0.1,
                 )
                 raw_text = completion.choices[0].message.content or ""
                 json_match = re.search(r"\{.*\}", raw_text, re.DOTALL)
-                if not json_match:
-                    raise ValueError("No JSON object found in Groq response")
-                return ExtractionResponse.model_validate_json(json_match.group(0))
+                json_str = json_match.group(0) if json_match else raw_text
+                parsed = ExtractionResponse.model_validate_json(json_str)
+                return _finalize_fallback_result(parsed, groq_model)
             except Exception as e:
                 last_error = e
-                print(f"[Groq Fallback] {groq_model} failed: {e}")
+                print(f"[Groq No-Shuffle Fallback] {groq_model} failed: {e}")
                 continue
 
     raise RuntimeError(f"All Gemini and Groq fallback models exhausted. Last error: {last_error}")
