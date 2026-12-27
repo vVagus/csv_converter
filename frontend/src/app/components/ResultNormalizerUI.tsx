@@ -69,15 +69,17 @@ export default function ResultNormalizerUI() {
                 ? parsedCustom
                 : null
             : targetValue;
-    const targetValid = effectiveTarget !== null && effectiveTarget > 0;
+    const targetValid = targetMode === "auto" ? true : effectiveTarget !== null && effectiveTarget > 0;
     const targetBaseToSend = targetMode === "auto" ? 0 : targetMode === "custom" ? parsedCustom : targetValue;
     const normalizeDisabled = !file || !targetValid || loading;
     const normalizeLabel = loading
         ? "Processing Results..."
         : !file
             ? "Select a File to Continue"
-            : !targetValid
-                ? "Set a Valid Target Scale to Continue"
+: !targetValid
+            ? "Set a Valid Target Scale to Continue"
+            : targetMode === "auto"
+                ? "Normalize Results (Auto)"
                 : "Process & Normalize Results →";
 
     const handleNormalize = async () => {
@@ -138,11 +140,10 @@ export default function ResultNormalizerUI() {
         e.preventDefault();
         setIsDragging(false);
         const f = e.dataTransfer.files?.[0];
-        if (f) handleFileChange({ target: { files: [f] } } as unknown as React.ChangeEvent<HTMLInputElement>);
+        if (f) processFile(f);
     };
 
-    const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const f = e.target.files?.[0] || null;
+    const processFile = (f: File | null) => {
         setFile(f);
         setDetected(null);
         setOverrideOpen(false);
@@ -153,9 +154,13 @@ export default function ResultNormalizerUI() {
             fd.append("file", f);
             fetch(`${API_BASE_URL}/api/v1/detect-scale`, { method: "POST", body: fd })
                 .then((r) => (r.ok ? r.json() : null))
-                .then((d) => { if (d) setDetected(d); })
-                .catch(() => setDetected(null));
+                .then((d) => { if (d) setDetected(d); else setError("Auto-detect failed. You can still proceed or set a scale manually."); })
+                .catch(() => { setDetected(null); setError("Auto-detect request failed. You can still proceed or set a scale manually."); });
         }
+    };
+
+    const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        processFile(e.target.files?.[0] || null);
     };
 
     const openOverride = () => {
@@ -219,7 +224,7 @@ export default function ResultNormalizerUI() {
     return (
         <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
             {/* Title Header */}
-            <div className="mb-6">
+            <div className="mb-6 pt-4">
                 <h2 className="text-lg font-bold tracking-tight text-white sm:text-xl">
                     Result Normalizer & Broadsheet Engine
                 </h2>
@@ -243,7 +248,7 @@ export default function ResultNormalizerUI() {
                             <button
                                 type="button"
                                 onClick={() => setTargetMode("auto")}
-                                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-all ${
+                                className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition-all ${
                                     targetMode === "auto"
                                         ? "bg-black text-white border-black"
                                         : "bg-white text-neutral-700 border-neutral-200 hover:border-black"
@@ -256,7 +261,7 @@ export default function ResultNormalizerUI() {
                                     key={p}
                                     type="button"
                                     onClick={() => { setTargetMode("fixed"); setTargetValue(p); }}
-                                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-all ${
+                                    className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition-all ${
                                         targetMode === "fixed" && targetValue === p
                                             ? "bg-black text-white border-black"
                                             : "bg-white text-neutral-700 border-neutral-200 hover:border-black"
@@ -268,7 +273,7 @@ export default function ResultNormalizerUI() {
                             <button
                                 type="button"
                                 onClick={() => setTargetMode("custom")}
-                                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-all ${
+                                className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition-all ${
                                     targetMode === "custom"
                                         ? "bg-black text-white border-black"
                                         : "bg-white text-neutral-700 border-neutral-200 hover:border-black"
@@ -284,7 +289,7 @@ export default function ResultNormalizerUI() {
                                 value={customScale}
                                 onChange={(e) => setCustomScale(e.target.value)}
                                 placeholder="Custom scale"
-                                className="mt-1.5 w-24 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-800 focus:border-black focus:outline-none"
+                                className="mt-1.5 w-24 rounded-lg border border-neutral-200 bg-white px-2 py-1 text-xs font-medium text-neutral-800 focus:border-black focus:outline-none"
                             />
                         )}
                         {detected ? (
