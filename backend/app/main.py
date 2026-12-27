@@ -1,7 +1,6 @@
 import csv
 import io
 import os
-import random
 import re
 import uuid
 import zipfile
@@ -53,30 +52,6 @@ def extract_text_from_docx(file_bytes: bytes) -> str:
             if row_text:
                 full_text.append(" | ".join(row_text))
     return "\n".join(full_text)
-
-
-def shuffle_options_and_update_answer(q):
-    options_map = {
-        "option_1": q.option_1,
-        "option_2": q.option_2,
-        "option_3": q.option_3,
-        "option_4": q.option_4,
-    }
-
-    correct_text = options_map.get(q.answear, q.option_1)
-
-    choices = [q.option_1, q.option_2, q.option_3, q.option_4]
-    random.shuffle(choices)
-
-    q.option_1 = choices[0]
-    q.option_2 = choices[1]
-    q.option_3 = choices[2]
-    q.option_4 = choices[3]
-
-    new_idx = choices.index(correct_text)
-    q.answear = f"option_{new_idx + 1}"
-
-    return q
 
 
 def snap_to_standard_base(detected_max: float) -> int:
@@ -229,7 +204,7 @@ async def convert_questions(
         if cls_name not in class_map:
             class_map[cls_name] = []
 
-        shuffled_q = shuffle_options_and_update_answer(q)
+        shuffled_q = q
         class_map[cls_name].append(shuffled_q)
 
     generated_files = []

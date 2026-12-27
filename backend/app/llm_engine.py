@@ -1,5 +1,6 @@
 import json
 import os
+import random
 import re
 from typing import Literal
 from google import genai
@@ -106,6 +107,14 @@ class QuestionItem(BaseModel):
         default=None,
         description="Concise note on any source defect found and how it was cleaned or verified.",
     )
+    source_question_ref: str | None = Field(
+        default=None,
+        description="Original question number from the source (e.g., '41', '46'); never fabricated.",
+    )
+    section_label: str | None = Field(
+        default=None,
+        description="Section or instruction-stem context used to disambiguate rows sharing an identical stem.",
+    )
 
     @model_validator(mode="after")
     def sanitize_item(self) -> "QuestionItem":
@@ -125,6 +134,16 @@ class QuestionItem(BaseModel):
             else:
                 setattr(self, f"option_{idx}", _clean_text_blocks(str(opt_val), flag_cb=add_note))
 
+        # Auto-flag truncated or padded options (incl. synthetic [Missing option] placeholders).
+        truncated_or_padded = False
+        for idx in range(1, 5):
+            opt_val = str(getattr(self, f"option_{idx}"))
+            if _is_truncated_or_padded(opt_val):
+                truncated_or_padded = True
+                break
+        if truncated_or_padded:
+            add_note("Truncated or padded option; verify against source.")
+
         meta_markers = (
             "all of the above",
             "none of the above",
@@ -139,6 +158,32 @@ class QuestionItem(BaseModel):
             add_note("Contains positional/meta option; keep option order fixed.")
 
         return self
+
+
+def _is_truncated_or_padded(value: str) -> bool:
+    patterns = (
+        re.compile(r"\[\.\.\.\]", re.IGNORECASE),
+        re.compile(r"\u2026"),
+        re.compile(r"\.\.\.\s*$"),
+        re.compile(r"\[missing option\]", re.IGNORECASE),
+    )
+    return any(pattern.search(value) for pattern in patterns)
+
+
+META_MARKERS = (
+    "all of the above",
+    "none of the above",
+    "both a and b",
+    "both a & b",
+    "a and b above",
+)
+
+
+def _has_meta_option(q: QuestionItem) -> bool:
+    combined = " | ".join(
+        [str(getattr(q, f"option_{i}")).lower() for i in range(1, 5)]
+    )
+    return any(marker in combined for marker in META_MARKERS)
 
 
 class ClassQuestionCount(BaseModel):
@@ -173,11 +218,16 @@ CORE_RULES = """
 
 3. CLEAN MATH, HTML & VETTING:
    - Use clean UTF-8 math/science symbols or valid HTML tags (`<sup>2</sup>`, `<sup>5</sup>`, `<sub>1</sub>`, `<b>`, `<i>`, `<u>`, `<p>`, `<table>`) with SINGLE QUOTES ('...') for attributes. Never emit invalid entities like `&sup5;` or tokens like `6sup5;`.
-   - Flag OCR typos, wrong gap numbers, missing blanks, garbled diacritics, or ambiguous items in `question_issue_flagged` and `issue_notes`, and set `standalone_verified` accurately.
+   - Flag OCR typos, wrong gap numbers, missing blanks, garbled diacritics, or ambiguous items in `question_issue_flagged` and `issue_notes`, reporting only the exact token or fragment replaced (for example `replaced garbled gap with '____'`), not surrounding sentence prose.
+   - Never silently invent missing letters for cut-off choices; if an option carries a truncation marker (`[...]`, `…`, trailing `...`) or is a synthetic placeholder such as `[Missing option]`, leave it as-is and flag `question_issue_flagged` with a concise `issue_notes`.
 
 4. ACCURATE SOLVING & OPTION E SWAP:
-   - Solve each question carefully and set `answear` (`option_1`..`option_4`) to the exact key containing the right answer. If a source key is wrong, set `correction_made = True`, fill `source_indicated_answer` and `correction_reason`, and log it in `audit_summary`.
+   - Solve each question carefully and set `answear` (`option_1`..`option_4`) to the exact key containing the right answer. If a source key is wrong, set `correction_made = True`, fill `source_indicated_answer` and `correction_reason` (the pipeline writes the correction row into `audit_summary`).
    - If 5 options (A–E) exist and E is correct, swap E into `option_1`..`option_4` and map `answear` accurately. Never emit `option_5`.
+
+5. SOURCE NUMBERING & NO FABRICATION:
+   - Extract the original question number (e.g., "41", "46") from the source into `source_question_ref` whenever a numbered item is present.
+   - Never fabricate missing rows or invent question numbers to fill gaps; leave `source_question_ref` null when the number cannot be determined from the source.
 """
 
 
@@ -186,22 +236,89 @@ def _finalize_result(result: ExtractionResponse, source_label: str) -> Extractio
     corrections = 0
     issues = 0
 
+    class_counts: dict[str, int] = {}
+    audit_lines: list[str] = []
+
+    # Summary header: counts grouped by detected_class and subject.
     for q in result.questions:
+        cls = q.detected_class or "GENERAL"
+        subj = q.subject or "General"
+        key = f"{cls} - {subj}"
+        class_counts[key] = class_counts.get(key, 0) + 1
+
+    total = len(result.questions)
+    audit_lines.append(f"Questions processed: {total}")
+    if class_counts:
+        audit_lines.append("By class / subject:")
+        for key in sorted(class_counts):
+            audit_lines.append(f"  {key}: {class_counts[key]}")
+
+    for idx, q in enumerate(result.questions, start=1):
         q.option_5 = None
+
+        # Normalize any invalid answear key.
         if q.answear not in valid_keys:
             q.answear = "option_1"
             q.question_issue_flagged = True
             q.issue_notes = (
                 (q.issue_notes or "") + " | Invalid answear key normalized to option_1."
             ).strip(" |")
+
         if q.correction_made:
             corrections += 1
         if q.question_issue_flagged:
             issues += 1
 
-    result.metrics.total_questions_processed = len(result.questions)
+        # Deterministic Python shuffle (seeded per row), skipping positional/meta-option rows.
+        correct_text = getattr(q, q.answear)
+        choices = [q.option_1, q.option_2, q.option_3, q.option_4]
+        if not _has_meta_option(q):
+            rng = random.Random(idx)
+            rng.shuffle(choices)
+            q.option_1, q.option_2, q.option_3, q.option_4 = choices
+            new_idx = choices.index(correct_text)
+            q.answear = f"option_{new_idx + 1}"
+
+        # Correction row cites the finalized (post-shuffle) answear key.
+        if q.correction_made:
+            ref = q.source_question_ref or idx
+            final_text = getattr(q, q.answear)
+            audit_lines.append(
+                f"Row {idx} ({ref}): Corrected from '{q.source_indicated_answer}' to {q.answear} ({final_text}). Reason: {q.correction_reason}"
+            )
+
+    # Source numbering-gap telemetry (never invents rows).
+    prev: int | None = None
+    gap_ranges: list[tuple[int, int]] = []
+    for q in result.questions:
+        ref = q.source_question_ref
+        if not ref:
+            continue
+        match = re.search(r"\d+", ref)
+        if not match:
+            continue
+        curr = int(match.group(0))
+        if prev is not None and curr > prev + 1:
+            gap_ranges.append((prev + 1, curr - 1))
+        prev = curr
+
+    if gap_ranges:
+        gap_text = "; ".join(
+            f"{a}–{b}" if a != b else str(a) for a, b in gap_ranges
+        )
+        audit_lines.append(f"Source numbering skips {gap_text}; {total} items exported.")
+
+    # Rebuild metrics entirely in Python from finalized questions.
+    result.metrics.total_questions_processed = total
+    result.metrics.questions_per_class = [
+        ClassQuestionCount(class_name=key, count=count)
+        for key, count in sorted(class_counts.items())
+    ]
     result.metrics.total_answer_corrections = corrections
     result.metrics.total_issues_flagged = issues
+
+    # Rebuild audit_summary entirely in Python, then append the provider label.
+    result.audit_summary = audit_lines
     result.audit_summary.append(source_label)
     return result
 
@@ -212,9 +329,10 @@ You are an expert academic document parser, multilingual exam editor (English, Y
 
 {CORE_RULES}
 
-5. CHOICE SHUFFLING & BALANCED DISTRIBUTION:
-   - Randomize option order across rows (except rows with positional/meta options like "All of the above" or "None of the above") so correct answers are distributed roughly evenly across `option_1`, `option_2`, `option_3`, and `option_4` (~25% each).
-   - Confirm `answear` matches the exact slot of the correct answer after shuffling.
+    5. CHOICE ORDER (PRESERVE ORIGINAL):
+       - Keep options in their original source order (`option_1`..`option_4`) and set `answear` to the exact key containing the correct answer.
+       - Do not shuffle options or rebalance the answer distribution; the pipeline shuffles deterministically in Python after parsing.
+       - Do not write counts or option keys into `audit_summary`; the pipeline builds it entirely from the finalized rows.
 """
 
     last_error = None
@@ -244,10 +362,10 @@ You are an expert academic document parser, multilingual exam editor (English, Y
 
         except APIError as e:
             last_error = e
-            if e.code in (429, 503):
-                print(f"[Gemini Fallback] {model_name} unavailable (HTTP {e.code}). Trying next model...")
-                continue
-            raise e
+            print(
+                f"[Gemini Fallback] {model_name} APIError (HTTP {getattr(e, 'code', '?')}). Trying next model..."
+            )
+            continue
         except Exception as e:
             last_error = e
             print(f"[Gemini Error] {model_name} failed ({type(e).__name__}): {e}. Trying next model...")
@@ -259,9 +377,10 @@ You are an expert academic document parser, multilingual exam editor, and LMS da
 
 {CORE_RULES}
 
-5. NO SHUFFLING (PRESERVE ORDER):
-   - Keep source options in their original order (`option_1`..`option_4`) and set `answear` to the matching slot.
-   - If fewer than 4 options exist on a valid item, fill missing slots cleanly and set `question_issue_flagged = True`.
+        5. NO SHUFFLING (PRESERVE ORDER):
+           - Keep source options in their original order (`option_1`..`option_4`) and set `answear` to the matching slot.
+           - Do not write counts or option keys into `audit_summary`; the pipeline builds it entirely from the finalized rows.
+           - If fewer than 4 options exist on a valid item, fill missing slots cleanly and set `question_issue_flagged = True`.
 """
         schema_dict = ExtractionResponse.model_json_schema()
 
