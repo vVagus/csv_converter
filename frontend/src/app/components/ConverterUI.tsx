@@ -5,6 +5,24 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 // Dynamic API Base URL for local development and production deployment
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
+interface ConvertMetrics {
+    total_questions_processed: number;
+    total_answer_corrections: number;
+    total_issues_flagged: number;
+}
+interface CsvFile {
+    class_name: string;
+    count: number;
+    filename: string;
+    download_url: string;
+}
+interface ConvertResult {
+    session_id: string;
+    metrics: ConvertMetrics;
+    csv_files: CsvFile[];
+    audit_summary: string[];
+}
+
 const STARLITE_SUBJECTS = [
     "MATHEMATICS",
     "ENGLISH LANGUAGE",
@@ -62,6 +80,9 @@ type FilterableComboboxProps = {
     helper?: string;
     helperIcon?: string;
     inputMode?: "text" | "numeric";
+    placeholder?: string;
+    pills?: string[];
+    pulseWhenEmpty?: boolean;
 };
 
 function FilterableCombobox({
@@ -73,7 +94,12 @@ function FilterableCombobox({
     helper,
     helperIcon,
     inputMode = "text",
+    placeholder,
+    pills,
+    pulseWhenEmpty = false,
 }: FilterableComboboxProps) {
+    const isEmpty = value.trim() === "";
+    const pulse = pulseWhenEmpty && isEmpty;
     const [open, setOpen] = useState(false);
     const [draft, setDraft] = useState(value);
     const containerRef = useRef<HTMLDivElement>(null);
@@ -138,6 +164,7 @@ function FilterableCombobox({
                     type="text"
                     value={draft}
                     inputMode={inputMode}
+                    placeholder={placeholder}
                     onChange={(e) => {
                         setDraft(e.target.value);
                         onChange(e.target.value);
@@ -145,7 +172,9 @@ function FilterableCombobox({
                     }}
                     onFocus={() => setOpen(true)}
                     onKeyDown={handleKeyDown}
-                    className="w-full bg-neutral-50 border border-neutral-200 rounded-xl px-3.5 py-2.5 text-xs font-medium text-neutral-900 focus:bg-white focus:border-neutral-900 focus:ring-1 focus:ring-neutral-900 focus:outline-none transition-all"
+                    className={`w-full bg-neutral-50 border rounded-xl px-3.5 py-2.5 text-xs font-medium text-neutral-900 focus:bg-white focus:border-neutral-900 focus:ring-1 focus:ring-neutral-900 focus:outline-none transition-all ${
+                        pulse ? "border-amber-400 ring-2 ring-amber-300 animate-pulse" : "border-neutral-200"
+                    }`}
                 />
                 {showDropdown && (
                     <ul className="absolute z-10 mt-1 w-full max-h-48 overflow-auto bg-white border border-neutral-200 rounded-xl shadow-lg py-1 text-xs text-neutral-900">
@@ -162,14 +191,48 @@ function FilterableCombobox({
                             </li>
                         ))}
                     </ul>
-                )}
+)}
             </div>
+            {pills && pills.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {pills.map((p) => (
+                        <button
+                            key={p}
+                            type="button"
+                            onClick={() => commit(p)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-all ${
+                                value === p
+                                    ? "bg-neutral-900 text-white border-neutral-900"
+                                    : "bg-white text-neutral-700 border-neutral-200 hover:border-neutral-900"
+                            }`}
+                        >
+                            {p}
+                        </button>
+                    ))}
+                </div>
+            )}
         </div>
     );
 }
 
+function StepIndicator({ complete }: { complete: boolean }) {
+    return complete ? (
+        <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-green-700">
+            <svg viewBox="0 0 12 12" className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M2 6l3 3 5-6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span className="hidden sm:inline">Complete</span>
+        </span>
+    ) : (
+        <span className="inline-flex items-center gap-1.5 text-[10px] font-medium text-amber-600">
+            <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+            <span className="hidden sm:inline">Incomplete</span>
+        </span>
+    );
+}
+
 export default function ConverterUI() {
-    const [subject, setSubject] = useState("MATHEMATICS");
+    const [subject, setSubject] = useState("");
     const [group, setGroup] = useState("7");
     const [mark, setMark] = useState("0.5");
     const [inputMode, setInputMode] = useState<"file" | "text">("file");
@@ -177,17 +240,34 @@ export default function ConverterUI() {
     const [file, setFile] = useState<File | null>(null);
     const [isDragging, setIsDragging] = useState(false);
     const [loading, setLoading] = useState(false);
-    const [result, setResult] = useState<any>(null);
+    const [result, setResult] = useState<ConvertResult | null>(null);
     const [error, setError] = useState<string | null>(null);
+
+    const sourcePresent = (inputMode === "file" && !!file) || (inputMode === "text" && rawText.trim() !== "");
+    const metadataComplete = subject.trim() !== "" && group.trim() !== "" && mark.trim() !== "";
+    const sourceComplete = sourcePresent;
+    const subjectMissing = subject.trim() === "";
+    const canConvert = !subjectMissing && sourcePresent && !loading;
+    const buttonLabel = loading
+        ? "Parsing & Solving Questions..."
+        : subjectMissing
+            ? "Select a Subject to continue"
+            : !sourcePresent
+                ? "Provide Source Content to continue"
+                : "Convert to LMS CSV Structure →";
+
+    const totalExported = result?.metrics?.total_questions_processed ?? 0;
+    const corrections = result?.metrics?.total_answer_corrections ?? 0;
+    const flagged = result?.metrics?.total_issues_flagged ?? 0;
 
     const handleConvert = async () => {
         setError(null);
-        if (inputMode === "file" && !file) {
-            setError("Please select or drop a .docx document.");
+        if (!subject.trim()) {
+            setError("Please select or enter a subject.");
             return;
         }
-        if (inputMode === "text" && !rawText.trim()) {
-            setError("Please enter or paste your exam text.");
+        if (!sourcePresent) {
+            setError("Please provide source content (a .docx file or raw text).");
             return;
         }
 
@@ -218,10 +298,11 @@ export default function ConverterUI() {
 
             const data = await response.json();
             setResult(data);
-        } catch (err: any) {
+        } catch (err) {
             setError(
-                err.message ||
-                "Error connecting to backend server. Ensure backend is running."
+                err instanceof Error
+                    ? err.message
+                    : "Error connecting to backend server. Ensure backend is running."
             );
         } finally {
             setLoading(false);
@@ -278,15 +359,20 @@ export default function ConverterUI() {
                 <main className="bg-white border border-neutral-200/80 rounded-2xl p-6 sm:p-8 shadow-[0_2px_10px_-3px_rgba(0,0,0,0.05)] space-y-8">
                     {/* Metadata Section */}
                     <div className="space-y-4">
-                        <h2 className="text-xs font-mono uppercase tracking-wider text-neutral-400">
-                            01 / Metadata Configuration
-                        </h2>
+                        <div className="flex items-center justify-between">
+                            <h2 className="text-xs font-mono uppercase tracking-wider text-neutral-400">
+                                01 / Metadata Configuration
+                            </h2>
+                            <StepIndicator complete={metadataComplete} />
+                        </div>
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                             <FilterableCombobox
                                 label="Subject"
                                 value={subject}
                                 options={STARLITE_SUBJECTS}
                                 onChange={setSubject}
+                                placeholder="Type or select subject..."
+                                pulseWhenEmpty
                             />
 
                             <div>
@@ -295,7 +381,7 @@ export default function ConverterUI() {
                                         Question Group
                                     </label>
                                     <span className="inline-flex items-center gap-1 text-[10px] font-medium text-neutral-500 bg-neutral-100 border border-neutral-200 rounded-full px-2 py-0.5 font-mono">
-                                        check Group ID
+                                        Check Group ID
                                     </span>
                                 </div>
                                 <input
@@ -312,6 +398,7 @@ export default function ConverterUI() {
                                 options={MARK_OPTIONS}
                                 onChange={setMark}
                                 inputMode="numeric"
+                                pills={MARK_OPTIONS}
                             />
                         </div>
                     </div>
@@ -320,11 +407,13 @@ export default function ConverterUI() {
 
                     {/* Input Mode & Document Section */}
                     <div className="space-y-4">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                             <h2 className="text-xs font-mono uppercase tracking-wider text-neutral-400">
                                 02 / Source Content
                             </h2>
-                            <div className="bg-neutral-100 p-1 rounded-xl flex gap-1 border border-neutral-200/60">
+                            <div className="flex items-center gap-2">
+                                <StepIndicator complete={sourceComplete} />
+                                <div className="bg-neutral-100 p-1 rounded-xl flex gap-1 border border-neutral-200/60">
                                 <button
                                     onClick={() => setInputMode("file")}
                                     className={`px-3 py-1 rounded-lg text-xs font-medium transition-all ${inputMode === "file"
@@ -344,6 +433,7 @@ export default function ConverterUI() {
                                     Raw Text
                                 </button>
                             </div>
+                        </div>
                         </div>
 
                         {inputMode === "file" ? (
@@ -431,8 +521,8 @@ export default function ConverterUI() {
                     {/* Action Button */}
                     <button
                         onClick={handleConvert}
-                        disabled={loading}
-                        className="w-full py-3.5 bg-neutral-900 hover:bg-neutral-800 text-white font-medium rounded-xl shadow-sm transition-all active:scale-[0.99] disabled:opacity-50 text-xs tracking-wide cursor-pointer flex items-center justify-center gap-2"
+                        disabled={!canConvert}
+                        className="w-full py-3.5 bg-neutral-900 hover:bg-neutral-800 text-white font-medium rounded-xl shadow-sm transition-all active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed text-xs tracking-wide cursor-pointer flex items-center justify-center gap-2"
                     >
                         {loading ? (
                             <>
@@ -440,7 +530,7 @@ export default function ConverterUI() {
                                 <span>Parsing & Solving Questions...</span>
                             </>
                         ) : (
-                            <span>Convert to LMS CSV Structure →</span>
+                            <span>{buttonLabel}</span>
                         )}
                     </button>
                 </main>
@@ -485,13 +575,30 @@ export default function ConverterUI() {
                             </div>
                         </div>
 
+                        {/* Results Summary */}
+                        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-xs">
+                            <div className="flex items-center gap-2">
+                                <span className="font-mono uppercase text-[10px] text-neutral-500">Exported</span>
+                                <span className="font-bold text-neutral-900">{totalExported}</span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <span className="font-mono uppercase text-[10px] text-neutral-500">Corrections</span>
+                                <span className="font-bold text-neutral-900">{corrections}</span>
+                            </div>
+                            <div className={`flex items-center gap-2 ${flagged > 0 ? "text-amber-700" : "text-neutral-500"}`}>
+                                <span className="font-mono uppercase text-[10px]">Flagged</span>
+                                <span className={`font-bold ${flagged > 0 ? "text-amber-700" : "text-neutral-900"}`}>{flagged}</span>
+                                {flagged > 0 && <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />}
+                            </div>
+                        </div>
+
                         {/* Generated CSV Downloads */}
                         <div className="space-y-3">
                             <h4 className="text-xs font-mono uppercase tracking-wider text-neutral-400">
                                 Generated Datasets
                             </h4>
                             <div className="grid grid-cols-1 gap-2.5">
-                                {result.csv_files?.map((item: any, idx: number) => {
+                                {result.csv_files?.map((item: CsvFile, idx: number) => {
                                     // Ensure download URL points to full API path in production
                                     const fullDownloadUrl = item.download_url.startsWith("http")
                                         ? item.download_url

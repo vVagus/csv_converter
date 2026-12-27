@@ -62,6 +62,53 @@ def snap_to_standard_base(detected_max: float) -> int:
     return int(round(detected_max))
 
 
+STANDARD_CEILINGS = [10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 100]
+
+
+def ceil_to_standard(value: float) -> int:
+    """Round a score up to the nearest standard exam ceiling."""
+    if value is None or value <= 0:
+        return 25
+    for ceiling in STANDARD_CEILINGS:
+        if value <= ceiling:
+            return ceiling
+    return 100
+
+
+from collections import Counter
+
+def parse_mark_rows(raw_rows: list[dict]) -> tuple[list[tuple[dict, float, float, str]], int, float]:
+    """Parse rows; detect source scale as mode of denominators (fallback ceil_to_standard(global_max))."""
+    parsed_rows: list[tuple[dict, float, float, str]] = []
+    global_max = 0.0
+    den_counts: Counter = Counter()
+    has_slash = False
+    for row in raw_rows:
+        mark_str = get_field_flexible(row, ["mark", "score", "total"], "0/25")
+        try:
+            if "/" in mark_str:
+                num_str, den_str = mark_str.split("/")
+                raw_obtained = float(num_str.strip())
+                raw_max = float(den_str.strip())
+                has_slash = True
+                den_counts[int(raw_max)] += 1
+            else:
+                raw_obtained = float(mark_str.strip())
+                raw_max = 25.0
+        except Exception:
+            continue
+        if raw_max == 0:
+            continue
+        parsed_rows.append((row, raw_obtained, raw_max, mark_str))
+        if raw_max > global_max:
+            global_max = raw_max
+    if has_slash and den_counts:
+        source_scale = den_counts.most_common(1)[0][0]
+    else:
+        source_scale = ceil_to_standard(global_max) if parsed_rows else 25
+    return parsed_rows, source_scale, global_max
+
+
 def parse_xlsx_raw_xml_robust(file_bytes: bytes) -> list[dict]:
     def col_to_index(col_str: str) -> int:
         col_str = re.sub(r'[^A-Z]', '', col_str.upper())
@@ -263,6 +310,7 @@ async def convert_questions(
         "metrics": {
             "total_questions_processed": parsed.metrics.total_questions_processed,
             "total_answer_corrections": parsed.metrics.total_answer_corrections,
+            "total_issues_flagged": parsed.metrics.total_issues_flagged,
         },
         "csv_files": generated_files,
         "audit_summary": parsed.audit_summary,
@@ -315,44 +363,30 @@ async def normalize_scores(
         clean_rows.append(r)
 
     duplicates_removed = original_row_count - len(clean_rows)
-    processed_students = []
-    status_corrections = 0
 
     detected_subject = ""
     detected_class = ""
-
-    for idx, row in enumerate(clean_rows):
-        student_name = get_field_flexible(row, ["student name", "full name", "name", "student"], f"Student_{idx+1}")
-        reg_no = get_field_flexible(row, ["register no", "register", "reg_no", "reg", "id"], f"REG_{idx+1}")
-        lms_status = get_field_flexible(row, ["status", "result", "grade"], "N/A")
-        mark_str = get_field_flexible(row, ["mark", "score", "total"], "0/25")
-
+    for row in clean_rows:
         if not detected_subject:
             detected_subject = get_field_flexible(row, ["subject", "course"], "GENERAL SUBJECT")
         if not detected_class:
             detected_class = get_field_flexible(row, ["class", "grade", "level"], "GENERAL CLASS")
 
-        try:
-            if "/" in mark_str:
-                num_str, den_str = mark_str.split("/")
-                raw_obtained = float(num_str.strip())
-                raw_max = float(den_str.strip())
-            else:
-                raw_obtained = float(mark_str.strip())
-                raw_max = 25.0
-        except Exception:
-            continue
+    # Single global pass over the entire file -> one source scale, never per-row/per-section.
+    parsed_rows, detected_source_scale, global_max = parse_mark_rows(clean_rows)
+    target_scale = target_base if target_base > 0 else detected_source_scale
 
-        if raw_max == 0:
-            continue
+    processed_students = []
+    status_corrections = 0
+
+    for idx, (row, raw_obtained, raw_max, mark_str) in enumerate(parsed_rows):
+        student_name = get_field_flexible(row, ["student name", "full name", "name", "student"], f"Student_{idx+1}")
+        reg_no = get_field_flexible(row, ["register no", "register", "reg_no", "reg", "id"], f"REG_{idx+1}")
+        lms_status = get_field_flexible(row, ["status", "result", "grade"], "N/A")
 
         percentage = (raw_obtained / raw_max) * 100.0
-        final_target = (
-            target_base if target_base > 0 else snap_to_standard_base(raw_max)
-        )
-
-        regulated_score = round((percentage / 100.0) * final_target, 1)
-        regulated_mark = f"{regulated_score}/{final_target}"
+        regulated_score = round((percentage / 100.0) * target_scale, 1)
+        regulated_mark = f"{regulated_score}/{target_scale}"
         regulated_status = "Passed" if percentage >= pass_threshold else "Failed"
 
         if lms_status.strip().lower() != regulated_status.lower():
@@ -378,6 +412,9 @@ async def normalize_scores(
         "metadata": {
             "subject": detected_subject,
             "class_name": detected_class,
+            "sourceScale": detected_source_scale,
+            "globalMax": round(global_max, 2),
+            "targetScale": target_scale,
         },
         "metrics": {
             "totalRowsProcessed": original_row_count,
@@ -386,6 +423,40 @@ async def normalize_scores(
             "statusCorrections": status_corrections,
         },
         "students": processed_students,
+    }
+
+
+@app.post("/api/v1/detect-scale")
+async def detect_scale(file: UploadFile = File(...)):
+    """Peek at an uploaded result file and return one global source scale (for the override chip)."""
+    contents = await file.read()
+    raw_rows = []
+    if file.filename.endswith(".xlsx") or file.filename.endswith(".xls"):
+        try:
+            raw_rows = parse_xlsx_raw_xml_robust(contents)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Could not parse Excel spreadsheet: {str(e)}")
+    else:
+        text = contents.decode("utf-8-sig")
+        reader = csv.DictReader(io.StringIO(text))
+        for row in reader:
+            raw_rows.append({str(k).strip(): str(v).strip() for k, v in row.items() if k})
+
+    seen_regs = set()
+    clean_rows = []
+    for r in raw_rows:
+        reg = get_field_flexible(r, ["register", "reg_no", "reg no", "id"])
+        if reg:
+            if reg in seen_regs:
+                continue
+            seen_regs.add(reg)
+        clean_rows.append(r)
+
+    parsed_rows, detected_source_scale, global_max = parse_mark_rows(clean_rows)
+    return {
+        "globalMax": round(global_max, 2),
+        "sourceScale": detected_source_scale,
+        "count": len(parsed_rows),
     }
 
 
