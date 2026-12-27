@@ -1,14 +1,177 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 
 // Dynamic API Base URL for local development and production deployment
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
+const STARLITE_SUBJECTS = [
+    "MATHEMATICS",
+    "ENGLISH LANGUAGE",
+    "SOCIAL AND CITIZENSHIP STUDIES",
+    "FRENCH",
+    "MUSIC",
+    "BUSINESS STUDIES",
+    "CHRISTIAN RELIGIOUS STUDIES",
+    "HISTORY",
+    "COMPUTER STUDIES",
+    "PHYSICAL AND HEALTH EDUCATION",
+    "YORUBA",
+    "BASIC SCIENCE",
+    "BEAUTY AND COSMETOLOGY",
+    "LITERATURE IN ENGLISH",
+    "LIVESTOCK MANAGEMENT",
+    "BASIC TECHNOLOGY",
+    "AGRICULTURAL SCIENCE",
+    "SOCIAL STUDIES",
+    "FINE ART",
+    "DIGITAL TECHNOLOGY",
+    "COMMERCE",
+    "LITERATURE-IN-ENGLISH",
+    "ECONOMICS",
+    "PHYSICS",
+    "CHEMISTRY",
+    "BIOLOGY",
+    "FURTHER MATHEMATICS",
+    "FINANCIAL ACCOUNTING",
+    "GOVERNMENT",
+    "CIVIC EDUCATION",
+    "CITIZENSHIP AND HERITAGE STUDIES",
+    "SECURITY EDUCATION",
+    "HOME ECONOMICS",
+    "MARKETING",
+    "FISHERIES",
+    "CATERING CRAFT PRACTICES",
+    "GEOGRAPHY",
+    "PREVOCATIONAL STUDIES",
+    "NATIONAL VALUE",
+    "BASIC SCIENCE & TECHNOLOGY",
+    "GENERAL STUDIES",
+    "STARLITE COLLEGE TRIAL EXAM",
+    "INTERMEDIATE SCIENCE",
+];
+
+const MARK_OPTIONS = ["0.5", "1", "1.5", "2"];
+
+type FilterableComboboxProps = {
+    label: string;
+    value: string;
+    options: string[];
+    onChange: (val: string) => void;
+    onSelect?: (val: string) => void;
+    helper?: string;
+    helperIcon?: string;
+    inputMode?: "text" | "numeric";
+};
+
+function FilterableCombobox({
+    label,
+    value,
+    options,
+    onChange,
+    onSelect,
+    helper,
+    helperIcon,
+    inputMode = "text",
+}: FilterableComboboxProps) {
+    const [open, setOpen] = useState(false);
+    const [draft, setDraft] = useState(value);
+    const containerRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        const onDocClick = (e: MouseEvent) => {
+            if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+                setOpen(false);
+            }
+        };
+        document.addEventListener("mousedown", onDocClick);
+        return () => document.removeEventListener("mousedown", onDocClick);
+    }, []);
+
+    const filtered = useMemo(() => {
+        const q = draft.trim().toLowerCase();
+        if (!q) return options;
+        return options.filter((o) => o.toLowerCase().includes(q));
+    }, [draft, options]);
+
+    const commit = (val: string) => {
+        setDraft(val);
+        onChange(val);
+        onSelect?.(val);
+        setOpen(false);
+    };
+
+    const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+        if (e.key === "Escape") {
+            setOpen(false);
+            return;
+        }
+        if (e.key === "Enter") {
+            e.preventDefault();
+            if (open) {
+                const first = filtered[0];
+                commit(first !== undefined ? first : draft.trim());
+            } else {
+                setOpen(true);
+            }
+        } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setOpen(true);
+        }
+    };
+
+    const showDropdown = open && filtered.length > 0;
+
+    return (
+        <div>
+            <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-medium text-neutral-700">{label}</label>
+                {helper && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-medium text-neutral-500 bg-neutral-100 border border-neutral-200 rounded-full px-2 py-0.5 font-mono">
+                        {helperIcon && <span>{helperIcon}</span>}
+                        {helper}
+                    </span>
+                )}
+            </div>
+            <div ref={containerRef} className="relative">
+                <input
+                    type="text"
+                    value={draft}
+                    inputMode={inputMode}
+                    onChange={(e) => {
+                        setDraft(e.target.value);
+                        onChange(e.target.value);
+                        setOpen(true);
+                    }}
+                    onFocus={() => setOpen(true)}
+                    onKeyDown={handleKeyDown}
+                    className="w-full bg-neutral-50 border border-neutral-200 rounded-xl px-3.5 py-2.5 text-xs font-medium text-neutral-900 focus:bg-white focus:border-neutral-900 focus:ring-1 focus:ring-neutral-900 focus:outline-none transition-all"
+                />
+                {showDropdown && (
+                    <ul className="absolute z-10 mt-1 w-full max-h-48 overflow-auto bg-white border border-neutral-200 rounded-xl shadow-lg py-1 text-xs text-neutral-900">
+                        {filtered.map((opt) => (
+                            <li
+                                key={opt}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => commit(opt)}
+                                className={`px-3.5 py-2 cursor-pointer hover:bg-neutral-100 ${
+                                    draft === opt ? "font-semibold bg-neutral-100" : ""
+                                }`}
+                            >
+                                {opt}
+                            </li>
+                        ))}
+                    </ul>
+                )}
+            </div>
+        </div>
+    );
+}
+
 export default function ConverterUI() {
     const [subject, setSubject] = useState("MATHEMATICS");
-    const [group, setGroup] = useState("THIRD TERM 2025/2026 EXAM QUESTIONS");
-    const [mark, setMark] = useState<number>(0.5);
+    const [group, setGroup] = useState("7");
+    const [mark, setMark] = useState("0.5");
     const [inputMode, setInputMode] = useState<"file" | "text">("file");
     const [rawText, setRawText] = useState("");
     const [file, setFile] = useState<File | null>(null);
@@ -34,7 +197,7 @@ export default function ConverterUI() {
         const formData = new FormData();
         formData.append("subject", subject);
         formData.append("question_group", group);
-        formData.append("mark", mark.toString());
+        formData.append("mark", mark);
 
         if (inputMode === "file" && file) {
             formData.append("file", file);
@@ -119,22 +282,22 @@ export default function ConverterUI() {
                             01 / Metadata Configuration
                         </h2>
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                            <div>
-                                <label className="block text-xs font-medium text-neutral-700 mb-1.5">
-                                    Subject
-                                </label>
-                                <input
-                                    type="text"
-                                    value={subject}
-                                    onChange={(e) => setSubject(e.target.value)}
-                                    className="w-full bg-neutral-50 border border-neutral-200 rounded-xl px-3.5 py-2.5 text-xs font-medium text-neutral-900 focus:bg-white focus:border-neutral-900 focus:ring-1 focus:ring-neutral-900 focus:outline-none transition-all"
-                                />
-                            </div>
+                            <FilterableCombobox
+                                label="Subject"
+                                value={subject}
+                                options={STARLITE_SUBJECTS}
+                                onChange={setSubject}
+                            />
 
                             <div>
-                                <label className="block text-xs font-medium text-neutral-700 mb-1.5">
-                                    Question Group
-                                </label>
+                                <div className="flex items-center justify-between mb-1.5">
+                                    <label className="block text-xs font-medium text-neutral-700">
+                                        Question Group
+                                    </label>
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-medium text-neutral-500 bg-neutral-100 border border-neutral-200 rounded-full px-2 py-0.5 font-mono">
+                                        check Group ID
+                                    </span>
+                                </div>
                                 <input
                                     type="text"
                                     value={group}
@@ -143,22 +306,13 @@ export default function ConverterUI() {
                                 />
                             </div>
 
-                            <div>
-                                <label className="block text-xs font-medium text-neutral-700 mb-1.5">
-                                    Mark Per Item
-                                </label>
-                                <select
-                                    value={mark}
-                                    onChange={(e) => setMark(parseFloat(e.target.value))}
-                                    className="w-full bg-neutral-50 border border-neutral-200 rounded-xl px-3.5 py-2.5 text-xs font-medium text-neutral-900 focus:bg-white focus:border-neutral-900 focus:ring-1 focus:ring-neutral-900 focus:outline-none transition-all cursor-pointer"
-                                >
-                                    <option value={0.5}>0.5 Marks (Senior)</option>
-                                    <option value={0.8}>0.8 Marks (Junior)</option>
-                                    <option value={1.0}>1.0 Mark (Standard)</option>
-                                    <option value={1.5}>1.5 Marks</option>
-                                    <option value={2.0}>2.0 Marks</option>
-                                </select>
-                            </div>
+                            <FilterableCombobox
+                                label="Mark Per Question"
+                                value={mark}
+                                options={MARK_OPTIONS}
+                                onChange={setMark}
+                                inputMode="numeric"
+                            />
                         </div>
                     </div>
 
