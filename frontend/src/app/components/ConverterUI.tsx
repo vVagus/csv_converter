@@ -69,7 +69,7 @@ const STARLITE_SUBJECTS = [
     "INTERMEDIATE SCIENCE",
 ];
 
-const MARK_OPTIONS = ["0.5", "1", "1.5", "2"];
+const MARK_OPTIONS = ["0.5", "0.8", "1", "1.5", "2"];
 
 type FilterableComboboxProps = {
     label: string;

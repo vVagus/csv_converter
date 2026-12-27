@@ -5,7 +5,7 @@ import React, { useState } from "react";
 // Dynamic API Base URL configuration
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-const TARGET_PILLS = [10, 20, 30, 40, 50, 60, 100];
+const TARGET_PILLS = [25, 30, 40, 50, 60, 80, 100];
 
 function NormalizerStepIndicator({ complete }: { complete: boolean }) {
     return complete ? (
@@ -44,6 +44,7 @@ export default function ResultNormalizerUI() {
     const passThreshold = 40;
     const [deduplicate, setDeduplicate] = useState<boolean>(true);
     const [file, setFile] = useState<File | null>(null);
+    const [isDragging, setIsDragging] = useState(false);
     const [loading, setLoading] = useState<boolean>(false);
     const [downloadingPdf, setDownloadingPdf] = useState<boolean>(false);
     const [error, setError] = useState<string | null>(null);
@@ -131,6 +132,15 @@ export default function ResultNormalizerUI() {
         }
     };
 
+    const handleDragOver = (e: React.DragEvent) => { e.preventDefault(); setIsDragging(true); };
+    const handleDragLeave = () => setIsDragging(false);
+    const handleDrop = (e: React.DragEvent) => {
+        e.preventDefault();
+        setIsDragging(false);
+        const f = e.dataTransfer.files?.[0];
+        if (f) handleFileChange({ target: { files: [f] } } as unknown as React.ChangeEvent<HTMLInputElement>);
+    };
+
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const f = e.target.files?.[0] || null;
         setFile(f);
@@ -210,10 +220,10 @@ export default function ResultNormalizerUI() {
         <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
             {/* Title Header */}
             <div className="mb-6">
-                <h2 className="text-lg font-bold tracking-tight text-neutral-900 sm:text-xl">
+                <h2 className="text-lg font-bold tracking-tight text-white sm:text-xl">
                     Result Normalizer & Broadsheet Engine
                 </h2>
-                <p className="mt-1 text-xs text-neutral-500 leading-relaxed">
+                <p className="mt-1 text-xs text-neutral-300 leading-relaxed">
                     Clean score scales, remove double submissions, and recalculate pass or fail statuses using a standard 40% pass mark.
                 </p>
             </div>
@@ -230,6 +240,17 @@ export default function ResultNormalizerUI() {
                             Target Score Scale
                         </label>
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            <button
+                                type="button"
+                                onClick={() => setTargetMode("auto")}
+                                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-all ${
+                                    targetMode === "auto"
+                                        ? "bg-black text-white border-black"
+                                        : "bg-white text-neutral-700 border-neutral-200 hover:border-black"
+                                }`}
+                            >
+                                Auto (match file)
+                            </button>
                             {TARGET_PILLS.map((p) => (
                                 <button
                                     key={p}
@@ -266,11 +287,11 @@ export default function ResultNormalizerUI() {
                                 className="mt-1.5 w-24 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-800 focus:border-black focus:outline-none"
                             />
                         )}
-                        {detected && (
+                        {detected ? (
                             <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
                                 <span className="font-semibold">Detected source scale:</span>
                                 <span className="font-mono font-bold">/ {detected.sourceScale}</span>
-                                <span>(highest score: {detected.globalMax})</span>
+                                <span>({detected.count} unique students)</span>
                                 <button type="button" onClick={openOverride} className="font-semibold underline">
                                     Click to override
                                 </button>
@@ -291,6 +312,10 @@ export default function ResultNormalizerUI() {
                                         </button>
                                     </span>
                                 )}
+                            </div>
+                        ) : (
+                            <div className="mt-2 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-[11px] text-neutral-500">
+                                Source scale auto-detection: uploads will detect dominant denominator automatically
                             </div>
                         )}
                     </div>
@@ -319,12 +344,38 @@ export default function ResultNormalizerUI() {
                     <label className="text-xs font-semibold uppercase tracking-wider text-neutral-500">
                         Upload Result File (.csv / .xlsx)
                     </label>
-                    <input
-                        type="file"
-                        accept=".csv,.xlsx,.xls"
-                        onChange={handleFileChange}
-                        className="mt-1 block w-full text-xs text-neutral-600 file:mr-4 file:rounded-lg file:border-0 file:bg-neutral-100 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-neutral-800 hover:file:bg-neutral-200"
-                    />
+                    <div
+                        onDragOver={handleDragOver}
+                        onDragLeave={handleDragLeave}
+                        onDrop={handleDrop}
+                        className={`mt-2 border-2 border-dashed rounded-2xl p-6 text-center transition-all ${
+                            isDragging ? "border-neutral-900 bg-neutral-50" : file ? "border-neutral-300 bg-neutral-50/50" : "border-neutral-200 hover:border-neutral-300 bg-white"
+                        }`}
+                    >
+                        <input
+                            type="file"
+                            accept=".csv,.xlsx,.xls"
+                            onChange={handleFileChange}
+                            id="result-file-input"
+                            className="hidden"
+                        />
+                        <div className="max-w-xs mx-auto space-y-2">
+                            {file ? (
+                                <div>
+                                    <p className="text-xs font-semibold text-neutral-900">{file.name}</p>
+                                    <p className="text-[11px] text-neutral-400 mt-0.5">{(file.size / 1024).toFixed(1)} KB • Ready to process</p>
+                                    <label htmlFor="result-file-input" className="inline-block mt-2 text-xs text-neutral-600 hover:text-neutral-900 underline cursor-pointer">Replace file</label>
+                                </div>
+                            ) : (
+                                <div>
+                                    <p className="text-xs font-medium text-neutral-800">
+                                        Drag & drop your .csv/.xlsx file here, or{" "}
+                                        <label htmlFor="result-file-input" className="text-neutral-900 font-semibold underline cursor-pointer">browse</label>
+                                    </p>
+                                </div>
+                            )}
+                        </div>
+                    </div>
                 </div>
 
                 {error && (
